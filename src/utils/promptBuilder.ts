@@ -5,6 +5,7 @@ import {
   COMMON_STAGE3_RULES,
   COMMON_STAGE4_RULES,
 } from '../data/commonSkill';
+import { getPageBlueprint } from '../data/pageBlueprints';
 import type { HallPreset, ProposalProject } from '../types';
 
 function resolvePreset(project: ProposalProject, preset?: HallPreset): HallPreset {
@@ -39,6 +40,8 @@ ${tocText}
 
 ## 3. 이 유형의 필수 설계 규칙
 ${rulesText}
+
+${getPageBlueprint(project.hallType)}
 
 ${COMMON_STAGE1_RULES}
 ${rawSkillBlock}${templateBlock}
@@ -141,12 +144,17 @@ export function buildStep4Prompt(project: ProposalProject, customPreset?: HallPr
     ? `\n## 적용할 편집 샘플 제안서 폼 (${project.appliedTemplateName || '선택된 샘플'})\n${project.appliedTemplateGuide.slice(0, 3500)}\n`
     : '';
 
-  return `[역할] 너는 디지로그플랜의 전시 설계 PM 겸 3D/편집 총괄(Antigravity/Gemini)이다.
-아래 1~3단계 결과를 하나로 통합해 **최종 세부연출페이지 스토리보드 + 3D 개념도(투시도·아이소메트릭) 발주 지시서**를 완성하고, 총괄표와 본문 간 누락·불일치를 전수 검증해 줘.
+  return `[역할] 너는 공공입찰 전시제안서 최종 편집 총괄이다.
+아래 1~3단계 결과를 하나로 통합해 **발주처에 그대로 제출할 수 있는 완성형 세부연출페이지 본문**으로 정리해 줘.
+⚠️ **중요 (블라인드·제출용 품질 원칙)**:
+- 회사명(디지로그플랜 등)·로고·연락처 **절대 표기 금지** (무기명 블라인드 심사 기준).
+- \`3D 개념도 발주 지시\`, \`Pin 6-1\`, \`루페 ①\`, \`KEYMAP 위치: ○○○●○\`, \`시점:\`, \`설비 지시선:\` 같은 **내부 제작 메모 문구는 절대 본문에 쓰지 말고**, 심사위원이 읽는 정식 제안서 문체로 작성할 것.
 
-## 사업 정보 & 도해 표준
+## 사업 정보 & 페이지별 표준 구조
 - 사업명: ${project.title || '(미입력)'} (${preset.label} · ${project.pageLimit || preset.formatSpec})
 - 개념도 설계 표준: ${preset.diagramGuide}
+
+${getPageBlueprint(project.hallType)}
 
 ${COMMON_STAGE4_RULES}
 ${templateNote}
@@ -157,13 +165,13 @@ ${project.step1Analysis || '(없음)'}
 ${project.step3Narrative || '(3단계 원고를 먼저 붙여넣어 주세요)'}
 
 ## 요청 산출물
-1. **페이지별 최종 스토리보드** (각 페이지마다 아래 형식으로 통일):
-   - \`[P00] 존명 — 페이지 유형 (투시도형 / 아이소 컷어웨이형 / 실감특화형)\`
-   - \`KEYMAP 위치\` / \`2줄 헤드라인\`
-   - \`3D 개념도 발주 지시\`: 시점, 조명 톤, 번호 핀 목록, 설비 지시선, 원형 확대 콜아웃(루페) 2~3곳
-   - \`코너별 확정 텍스트 & 연출매체(규격 포함)\`
-   - \`하단 체험플로우 / 시나리오 / 특화 카드\`
-2. **정합성 교차검증 리포트**: 총괄표 번호·아이템명·연출매체와 본문 간 불일치 항목 여부`;
+1. **발주처 제출용 존(Zone)별 세부연출 본문** (각 존을 아래 형식으로 깔끔하게 통일):
+   - \`## Zone N. 존명 — 핵심 주제\`
+   - 2줄 감성 헤드라인 / 한 문장 공간 개념
+   - 코너별 카드(\`[No.] 아이템명\`: 연출내용 2~4줄 상세 설명 + 연출매체 실측 치수·HW 규격 + 전시자료/근거)
+   - 해당 존의 체험 시나리오 또는 공간 특화 포인트 (간결한 표/불릿)
+2. **운영·유지관리·BF 환경계획 요약** (사업추진일정 핵심 마일스톤, 통합제어·하자보수 기준, 배리어프리 핵심 반영사항)
+3. **최종 정합성 검증 요약** (연출총괄표 번호·아이템명·연출매체 일치 여부, 단 5줄 이내 표로 간결 정리)`;
 }
 
 export function buildRevisionPrompt(

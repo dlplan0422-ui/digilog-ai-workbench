@@ -110,7 +110,7 @@ async function callGeminiApi(apiKey, model, prompt) {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0.7,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 16384,
       },
     }),
   });
@@ -176,7 +176,7 @@ async function callAnthropicApi(apiKey, model, prompt) {
     },
     body: JSON.stringify({
       model: modelId,
-      max_tokens: 8192,
+      max_tokens: 16384,
       system:
         '당신은 대한민국 공공입찰 전시제안서 전문 수석 카피라이터 겸 스토리텔러입니다. 자연스럽고 품격 있는 한국어로 즉시 제안서에 넣을 수 있는 원고를 작성하세요.',
       messages: [{ role: 'user', content: prompt }],
