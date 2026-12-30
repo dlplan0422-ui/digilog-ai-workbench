@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('digilogDesktop', {
   loadImageDataUrl: (filePath) => ipcRenderer.invoke('images:loadDataUrl', filePath),
   deleteImage: (filePath) => ipcRenderer.invoke('images:delete', filePath),
   generateImage: (payload) => ipcRenderer.invoke('api:generateImage', payload),
+  editImage: (payload) => ipcRenderer.invoke('api:editImage', payload),
   listTemplates: () => ipcRenderer.invoke('templates:list'),
   pickTemplate: () => ipcRenderer.invoke('templates:pick'),
   openTemplate: (filePath) => ipcRenderer.invoke('templates:open', filePath),

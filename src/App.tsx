@@ -206,9 +206,13 @@ export default function App() {
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [imageZoom, setImageZoom] = useState(1);
   const [generatingImages, setGeneratingImages] = useState(false);
+  const [imageGenProgress, setImageGenProgress] = useState('');
+  const [imageGenError, setImageGenError] = useState<string | null>(null);
+  const [imageEditPrompt, setImageEditPrompt] = useState('');
+  const [editingImage, setEditingImage] = useState(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState('2.1.0');
+  const [appVersion, setAppVersion] = useState('2.2.0');
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
 
   // Revision chat state
@@ -481,7 +485,12 @@ export default function App() {
       }
       current = { ...current, activeStage: 5 };
       setProject(current);
-      showToast('1~4단계 전체 자동 협업이 완료되었습니다! PPTX/PDF로 확인해 보세요.');
+      if (apiSettings.geminiApiKey) {
+        showToast('1~4단계 완료! 기획서에 맞는 아이소·존별 투시도를 Gemini로 자동 생성합니다...');
+        await handleGenerateConceptImages(current);
+      } else {
+        showToast('1~4단계 전체 자동 협업이 완료되었습니다! PPTX/PDF로 확인해 보세요.');
+      }
     } finally {
       setRunningPipeline(false);
     }
@@ -595,76 +604,243 @@ ${project.rfpSummary.slice(0, 8000)}`,
     }
   };
 
-  // Auto-generate Isometric & Zone Perspective concept images via OpenAI/Gemini API
-  const handleGenerateConceptImages = async () => {
-    if (!window.digilogDesktop) return;
-    if (!apiSettings.openaiApiKey && !apiSettings.geminiApiKey) {
-      setShowApiModal(true);
-      showToast('이미지 생성을 위해 OpenAI 또는 Gemini API 키가 필요합니다.');
-      return;
+  const buildDynamicImageJobs = async (target: ProposalProject) => {
+    const context = [
+      target.step1Analysis,
+      target.step3Narrative,
+      target.step4Final,
+      target.rfpSummary,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 7000);
+
+    const baseStyle =
+      'Architectural museum exhibition interior design rendering, photorealistic lighting, clean museum quality, no text watermarks, no gibberish Korean text, 16:9 widescreen';
+    const titleText = target.title || preset.shortLabel;
+
+    // 1) Ask Gemini to extract an exact dynamic shot list matching the proposal (isometric + all zones + signature/exterior)
+    try {
+      const planRes = await window.digilogDesktop!.runAiApi({
+        provider: 'gemini',
+        prompt: `다음 공공입찰 전시제안서 기획 내용을 분석하여, 최종 제안서에 꼭 들어가야 하는 핵심 3D 시각 시안(전체 아이소메트릭 완성예상도, 모든 주요 Zone/전시실 투시도, 시그니처 특화물/외부 상징조형물 투시도) 목록을 JSON 배열로만 출력하세요.
+규칙:
+- 반드시 첫 번째 항목은 전체 전시관 아이소메트릭 완성예상도로 넣으세요.
+- 기획서에 실제로 존재하는 모든 Zone/전시실/핵심 특화 코너 수에 맞춰 유동적으로 결정하세요 (고정 4장이 아님! 최소 3장 ~ 최대 10장).
+- label은 짧은 한국어 파일명(공백 대신 _, 특수문자 제외, 예: 전체_아이소메트릭_완성예상도, 존1_로비_투시도, 시그니처_천고_특화_투시도).
+- prompt는 영어로 작성한 구체적이고 사실적인 건축·전시 인테리어 렌더링 프롬프트 (텍스트 워터마크/깨진 한글 금지 명시).
+출력 형식(JSON만 출력, 마크다운 설명 금지):
+[{"label":"...","prompt":"..."}]
+
+[사업명]: ${titleText}
+[전시관 유형]: ${preset.label}
+[기획 내용]
+${context}`,
+      });
+
+      if (planRes.ok && planRes.text) {
+        const match = planRes.text.match(/\[[\s\S]*\]/);
+        if (match) {
+          const parsed = JSON.parse(match[0]) as Array<{ label?: string; prompt?: string }>;
+          const valid = parsed
+            .filter((item) => item && item.label && item.prompt)
+            .slice(0, 12)
+            .map((item) => ({
+              label: String(item.label).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 44),
+              prompt: `${String(item.prompt)} ${baseStyle}`,
+            }));
+          if (valid.length >= 2) {
+            return valid;
+          }
+        }
+      }
+    } catch {
+      // Fall back to regex zone extraction below
     }
 
-    setGeneratingImages(true);
-    setApiError(null);
-    const context = (project.step1Analysis || project.rfpSummary || project.title).slice(0, 1400);
-    const baseStyle =
-      'Architectural museum exhibition interior design render, photorealistic lighting, clean museum quality, no text watermarks, no gibberish Korean text, 16:9 widescreen';
+    // 2) Fallback: regex-detect Zones / 전시실 from the actual proposal text
+    const zoneMatches = new Set<string>();
+    const re = /(?:Zone\s*\d+|존\s*\d+|제\s*\d+\s*전시실|전시실\s*\d+)[^\n|]{0,24}/gi;
+    for (const m of context.matchAll(re)) {
+      const cleaned = m[0]
+        .replace(/[*#>|`[\]]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length >= 4 && cleaned.length <= 28) {
+        zoneMatches.add(cleaned);
+      }
+      if (zoneMatches.size >= 8) break;
+    }
 
-    const jobs = [
+    const jobs: { label: string; prompt: string }[] = [
       {
         label: '전체_아이소메트릭_완성예상도',
-        prompt: `Cutaway isometric 3D architectural diagram of the entire exhibition hall for "${project.title || preset.shortLabel}" (${preset.label}). Show clear zones, smooth visitor circulation, warm museum lighting, diorama displays, media walls, and minimalist architectural cutaway walls on clean dark slate background. Reference context: ${context}. ${baseStyle}`,
-      },
-      {
-        label: '존1_인트로_투시도',
-        prompt: `Eye-level wide-angle 3D interior perspective rendering of Zone 1 Entrance Prologue & Lobby for "${project.title || preset.shortLabel}". Dramatic architectural welcome wall, subtle ambient LED lighting, sculptural centerpiece, visitors walking naturally, barrier-free low information desk. Reference context: ${context}. ${baseStyle}`,
-      },
-      {
-        label: '존2_핵심전시_투시도',
-        prompt: `Eye-level wide-angle 3D interior perspective rendering of Zone 2 Main Exhibition Gallery for "${project.title || preset.shortLabel}". Museum display showcases, illuminated scale diorama model, graphic wall architecture, tasteful museum spotlighting, visitors viewing exhibits. Reference context: ${context}. ${baseStyle}`,
-      },
-      {
-        label: '존3_실감체험_투시도',
-        prompt: `Eye-level wide-angle 3D interior perspective rendering of Zone 3 Immersive Media & Interactive Experience Zone for "${project.title || preset.shortLabel}". Multi-wall projection mapping theater, interactive touch media table, atmospheric lighting, visitors immersed in digital heritage storytelling. Reference context: ${context}. ${baseStyle}`,
+        prompt: `Cutaway isometric 3D architectural diagram of the entire exhibition hall for "${titleText}" (${preset.label}). Show all distinct zones, smooth visitor circulation, warm museum lighting, diorama displays, media walls, and minimalist architectural cutaway walls on a clean dark slate background. Context: ${context.slice(0, 900)}. ${baseStyle}`,
       },
     ];
 
+    if (zoneMatches.size > 0) {
+      Array.from(zoneMatches).forEach((z, idx) => {
+        const safe = z.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32);
+        jobs.push({
+          label: `${safe}_투시도`,
+          prompt: `Eye-level wide-angle 3D interior perspective rendering of "${z}" (Zone ${idx + 1}) in "${titleText}". Tailored exhibition displays, museum spotlighting, architectural graphic walls, natural visitor flow, barrier-free layout. Context: ${context.slice(0, 700)}. ${baseStyle}`,
+        });
+      });
+    } else {
+      jobs.push(
+        {
+          label: '존1_인트로_투시도',
+          prompt: `Eye-level wide-angle 3D interior perspective rendering of Zone 1 Entrance Prologue & Lobby for "${titleText}". Dramatic architectural welcome wall, subtle ambient LED lighting, sculptural centerpiece, barrier-free low desk. ${baseStyle}`,
+        },
+        {
+          label: '존2_핵심전시_투시도',
+          prompt: `Eye-level wide-angle 3D interior perspective rendering of Zone 2 Main Exhibition Gallery for "${titleText}". Illuminated scale diorama model, glass museum showcases, architectural lighting, visitors exploring. ${baseStyle}`,
+        },
+        {
+          label: '존3_실감체험_투시도',
+          prompt: `Eye-level wide-angle 3D interior perspective rendering of Zone 3 Immersive Media & Interactive Zone for "${titleText}". Multi-wall projection mapping theater, interactive touch table, atmospheric heritage storytelling. ${baseStyle}`,
+        }
+      );
+    }
+
+    return jobs.slice(0, 12);
+  };
+
+  // Auto-generate dynamic Isometric & Zone Perspective concept images via Gemini Nano Banana
+  const handleGenerateConceptImages = async (projectOverride?: ProposalProject) => {
+    if (!window.digilogDesktop) return;
+    if (!apiSettings.geminiApiKey) {
+      setShowApiModal(true);
+      showToast('Gemini 이미지 생성을 위해 상단 [API 설정]에서 Gemini API 키를 입력해 주세요.');
+      return;
+    }
+
+    const target = projectOverride ?? project;
+    setGeneratingImages(true);
+    setImageGenError(null);
+    setApiError(null);
+    setImageGenProgress('기획서를 분석하여 필요한 아이소·존별 투시도 수량을 자동 산정 중...');
+
     const created: ProjectImage[] = [];
     const urls: Record<string, string> = {};
+    const errors: string[] = [];
+
     try {
+      const jobs = await buildDynamicImageJobs(target);
+      setShowImagesModal(true);
+
       for (let i = 0; i < jobs.length; i += 1) {
         const job = jobs[i];
-        showToast(`시각 시안 생성 중 (${i + 1}/${jobs.length}): ${job.label.replace(/_/g, ' ')}`);
+        const msg = `Gemini 시안 생성 중 (${i + 1}/${jobs.length}): ${job.label.replace(/_/g, ' ')}`;
+        setImageGenProgress(msg);
+        showToast(msg);
+
         const res = await window.digilogDesktop.generateImage({
           label: job.label,
           prompt: job.prompt,
+          preferredProvider: 'gemini',
         });
+
         if (res.ok && res.image) {
-          created.push({
+          const entry: ProjectImage = {
             id: res.image.id,
             name: res.image.name,
             path: res.image.path,
             addedAt: res.image.addedAt,
-          });
+          };
+          created.push(entry);
           urls[res.image.id] = res.image.dataUrl;
+
+          // Update viewer immediately after each image finishes
+          setImageDataUrls((prev) => ({ ...prev, [entry.id]: res.image!.dataUrl }));
+          setProject((prev) => ({
+            ...prev,
+            images: [...(prev.images || []), entry],
+            updatedAt: new Date().toISOString(),
+          }));
+          setActiveImageIdx((target.images?.length || 0) + created.length - 1);
+          setDirty(true);
         } else {
-          setApiError(`이미지 생성 실패 (${job.label}): ${res.error || '오류'}`);
+          const errMsg = `${job.label}: ${res.error || '알 수 없는 오류'}`;
+          errors.push(errMsg);
+          setImageGenError(errMsg);
+          setApiError(`이미지 생성 실패 (${errMsg})`);
         }
       }
 
       if (created.length > 0) {
-        setImageDataUrls((prev) => ({ ...prev, ...urls }));
-        setProject((prev) => ({
-          ...prev,
-          images: [...(prev.images || []), ...created],
-          updatedAt: new Date().toISOString(),
-        }));
-        setDirty(true);
         setShowImagesModal(true);
-        showToast(`아이소메트릭·존별 투시도 ${created.length}장 생성 완료! 최종본 PPTX/PDF에 자동 삽입됩니다.`);
+        showToast(
+          `Gemini 아이소·존별 투시도 ${created.length}장 자동 생성 완료! 스튜디오 이미지 뷰어에서 확인·수정할 수 있습니다.`
+        );
+      } else if (errors.length > 0) {
+        showToast('이미지 생성에 실패했습니다. 뷰어 상단 오류 메시지를 확인해 주세요.');
       }
     } finally {
+      setImageGenProgress('');
       setGeneratingImages(false);
+    }
+  };
+
+  // Edit the currently selected image inside the Studio Image Viewer via Gemini Nano Banana
+  const handleEditActiveImage = async () => {
+    if (!window.digilogDesktop) return;
+    const currentImages = project.images || [];
+    const targetImg = currentImages[activeImageIdx];
+    if (!targetImg) {
+      showToast('수정할 이미지를 먼저 선택해 주세요.');
+      return;
+    }
+    const prompt = imageEditPrompt.trim();
+    if (!prompt) {
+      showToast('수정 요청 프롬프트를 입력해 주세요.');
+      return;
+    }
+    if (!apiSettings.geminiApiKey) {
+      setShowApiModal(true);
+      showToast('이미지 수정을 위해 Gemini API 키가 필요합니다.');
+      return;
+    }
+
+    setEditingImage(true);
+    setImageGenError(null);
+    setImageGenProgress(`Gemini로 이미지 수정 중: ${targetImg.name}`);
+    try {
+      const res = await window.digilogDesktop.editImage({
+        sourcePath: targetImg.path,
+        editPrompt: prompt,
+        label: targetImg.name.replace(/\.[^.]+$/, ''),
+      });
+      if (res.ok && res.image) {
+        const entry: ProjectImage = {
+          id: res.image.id,
+          name: res.image.name,
+          path: res.image.path,
+          addedAt: res.image.addedAt,
+        };
+        setImageDataUrls((prev) => ({ ...prev, [entry.id]: res.image!.dataUrl }));
+        setProject((prev) => {
+          const nextImages = [...(prev.images || []), entry];
+          setActiveImageIdx(nextImages.length - 1);
+          return {
+            ...prev,
+            images: nextImages,
+            updatedAt: new Date().toISOString(),
+          };
+        });
+        setImageEditPrompt('');
+        setImageZoom(1);
+        setDirty(true);
+        showToast(`수정된 이미지가 저장되었습니다 (${res.modelUsed || 'Gemini Nano Banana'}).`);
+      } else {
+        const errMsg = res.error || '이미지 수정에 실패했습니다.';
+        setImageGenError(errMsg);
+        setApiError(`이미지 수정 실패: ${errMsg}`);
+      }
+    } finally {
+      setImageGenProgress('');
+      setEditingImage(false);
     }
   };
 
@@ -1675,7 +1851,7 @@ ${project.rfpSummary.slice(0, 8000)}`,
                     <button
                       type="button"
                       disabled={generatingImages}
-                      onClick={handleGenerateConceptImages}
+                      onClick={() => handleGenerateConceptImages()}
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 py-2 text-xs font-extrabold text-slate-950 cursor-pointer"
                     >
                       {generatingImages ? (
@@ -1684,8 +1860,8 @@ ${project.rfpSummary.slice(0, 8000)}`,
                         <Wand2 className="w-4 h-4" />
                       )}
                       {generatingImages
-                        ? '아이소·투시도 시안 생성 중...'
-                        : '전체 아이소 + 존별 투시도 AI 자동 생성 (4장)'}
+                        ? imageGenProgress || 'Gemini 아이소·투시도 시안 생성 중...'
+                        : '기획서 맞춤 아이소·존별 투시도 다시 생성 (Gemini)'}
                     </button>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -1924,8 +2100,8 @@ ${project.rfpSummary.slice(0, 8000)}`,
                 </button>
                 <button
                   type="button"
-                  disabled={generatingImages}
-                  onClick={handleGenerateConceptImages}
+                  disabled={generatingImages || editingImage}
+                  onClick={() => handleGenerateConceptImages()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 px-3 py-1.5 text-xs font-bold text-slate-950 cursor-pointer"
                 >
                   {generatingImages ? (
@@ -1933,7 +2109,7 @@ ${project.rfpSummary.slice(0, 8000)}`,
                   ) : (
                     <Wand2 className="w-3.5 h-3.5" />
                   )}
-                  AI 시안 생성
+                  기획서 맞춤 AI 생성
                 </button>
                 <button
                   type="button"
@@ -1952,6 +2128,22 @@ ${project.rfpSummary.slice(0, 8000)}`,
                 </button>
               </div>
             </div>
+
+            {(imageGenProgress || imageGenError) && (
+              <div className="px-4 py-2 border-b border-slate-800 flex flex-wrap items-center gap-2 text-xs bg-slate-950/80">
+                {imageGenProgress && (
+                  <span className="inline-flex items-center gap-1.5 text-cyan-300 font-medium">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    {imageGenProgress}
+                  </span>
+                )}
+                {imageGenError && (
+                  <span className="text-rose-300 break-all">
+                    ⚠ {imageGenError}
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="flex-1 min-h-0 flex">
               <div className="w-56 border-r border-slate-800 overflow-y-auto p-2.5 space-y-2 bg-slate-950/50">
@@ -2040,10 +2232,71 @@ ${project.rfpSummary.slice(0, 8000)}`,
                   <div className="text-center space-y-3">
                     <ImageIcon className="w-12 h-12 text-slate-700 mx-auto" />
                     <p className="text-xs text-slate-400">
-                      우측 상단 <strong>[이미지 추가]</strong> 버튼을 눌러 투시도·아이소메트릭·레퍼런스를 불러오세요.
+                      우측 상단 <strong>[기획서 맞춤 AI 생성]</strong> 또는 <strong>[이미지 추가]</strong> 버튼을 눌러 투시도·아이소메트릭을 확인하세요.
                     </p>
                   </div>
                 )}
+              </div>
+            </div>
+
+            {/* In-Viewer Gemini Image Edit Prompt Panel */}
+            <div className="border-t border-slate-800 bg-slate-950/90 px-4 py-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-bold text-cyan-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  선택한 이미지 Gemini 수정 요청 (원본 보존 · 새 버전 자동 저장)
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    '조명을 더 따뜻하고 고급스러운 박물관 간접조명으로 변경',
+                    '관람객 수를 줄이고 공간 구도와 전시물이 더 잘 보이게 정리',
+                    '벽면과 바닥 마감재를 목재 루버와 테라조 석재로 고급화',
+                    '천고를 더 높이고 중앙에 대형 실감 LED 미디어월 추가',
+                  ].map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      disabled={!activeImage || editingImage || generatingImages}
+                      onClick={() => setImageEditPrompt(chip)}
+                      className="rounded-full border border-slate-700 bg-slate-900 hover:border-cyan-500/60 hover:text-cyan-200 px-2.5 py-0.5 text-[10px] text-slate-300 transition cursor-pointer disabled:opacity-40"
+                    >
+                      + {chip.slice(0, 14)}…
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={imageEditPrompt}
+                  onChange={(e) => setImageEditPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleEditActiveImage();
+                    }
+                  }}
+                  disabled={!activeImage || editingImage || generatingImages}
+                  placeholder={
+                    activeImage
+                      ? `예: "${activeImage.name}"에서 좌측 벽면 조명 톤을 낮추고 관람객 동선을 깔끔하게 정리해 줘`
+                      : '먼저 이미지를 선택하거나 AI 생성하세요.'
+                  }
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  disabled={!activeImage || !imageEditPrompt.trim() || editingImage || generatingImages}
+                  onClick={handleEditActiveImage}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-amber-400 hover:brightness-110 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-slate-950 cursor-pointer shrink-0"
+                >
+                  {editingImage ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  )}
+                  {editingImage ? '수정 중...' : 'Gemini로 수정'}
+                </button>
               </div>
             </div>
           </div>

@@ -806,63 +806,238 @@ async function generateImageWithOpenAi(apiKey, prompt) {
   return Buffer.from(b64, 'base64');
 }
 
-async function generateImageWithGemini(apiKey, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(apiKey.trim())}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      instances: [{ prompt }],
-      parameters: { sampleCount: 1, aspectRatio: '16:9' },
-    }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`Gemini Imagen 오류 (${res.status}): ${data?.error?.message || res.statusText}`);
+function extractBase64ImageFromGeminiResponse(data) {
+  // Interactions API primary convenience field
+  if (data?.output_image?.data) return data.output_image.data;
+  if (data?.outputImage?.data) return data.outputImage.data;
+
+  // Interactions API outputs / steps arrays
+  const collections = [data?.outputs, data?.output, data?.steps];
+  for (const col of collections) {
+    if (!Array.isArray(col)) continue;
+    for (let i = col.length - 1; i >= 0; i -= 1) {
+      const item = col[i];
+      if (!item) continue;
+      if (item.type === 'image' && item.data) return item.data;
+      if (item.output_image?.data) return item.output_image.data;
+      if (Array.isArray(item.content)) {
+        for (let j = item.content.length - 1; j >= 0; j -= 1) {
+          const part = item.content[j];
+          if (part?.type === 'image' && part?.data) return part.data;
+          if (part?.inlineData?.data) return part.inlineData.data;
+          if (part?.inline_data?.data) return part.inline_data.data;
+        }
+      }
+    }
   }
-  const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
-  if (!b64) throw new Error('Gemini 이미지 데이터가 비어 있습니다.');
-  return Buffer.from(b64, 'base64');
+
+  // generateContent API response format
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const p = parts[i];
+      if (p?.inlineData?.data) return p.inlineData.data;
+      if (p?.inline_data?.data) return p.inline_data.data;
+    }
+  }
+
+  return null;
+}
+
+const GEMINI_IMAGE_INTERACTIONS_MODELS = [
+  'gemini-nano-banana-3',
+  'gemini-nano-banana-2.1',
+  'gemini-3.1-flash-image',
+];
+
+const GEMINI_IMAGE_GENERATECONTENT_MODELS = [
+  'gemini-3.1-flash-image',
+  'gemini-2.5-flash-image',
+];
+
+async function callGeminiNanoBanana({ apiKey, prompt, inputImageBase64, inputMimeType }) {
+  const key = (apiKey || '').trim();
+  if (!key) {
+    throw new Error('Gemini API 키가 입력되지 않았습니다. 상단 [API 설정]에서 입력해 주세요.');
+  }
+
+  const errors = [];
+
+  // 1) Try Interactions API (current official Nano Banana endpoint)
+  for (const model of GEMINI_IMAGE_INTERACTIONS_MODELS) {
+    const input = [{ type: 'text', text: prompt }];
+    if (inputImageBase64) {
+      input.push({
+        type: 'image',
+        mime_type: inputMimeType || 'image/png',
+        data: inputImageBase64,
+      });
+    }
+
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+          'Api-Revision': '2026-05-20',
+        },
+        body: JSON.stringify({
+          model,
+          input,
+          response_format: {
+            type: 'image',
+            mime_type: 'image/png',
+            aspect_ratio: '16:9',
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const b64 = extractBase64ImageFromGeminiResponse(data);
+        if (b64) {
+          return { buffer: Buffer.from(b64, 'base64'), modelUsed: model };
+        }
+        errors.push(`${model}(interactions): 빈 이미지 응답`);
+      } else {
+        const msg = data?.error?.message || res.statusText || 'Unknown error';
+        errors.push(`${model}(${res.status}): ${msg}`);
+      }
+    } catch (e) {
+      errors.push(`${model}: ${e && e.message ? e.message : String(e)}`);
+    }
+  }
+
+  // 2) Fallback: generateContent API with responseModalities: ['IMAGE', 'TEXT']
+  for (const model of GEMINI_IMAGE_GENERATECONTENT_MODELS) {
+    const parts = [{ text: prompt }];
+    if (inputImageBase64) {
+      parts.push({
+        inlineData: {
+          mimeType: inputMimeType || 'image/png',
+          data: inputImageBase64,
+        },
+      });
+    }
+
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            responseModalities: ['IMAGE', 'TEXT'],
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const b64 = extractBase64ImageFromGeminiResponse(data);
+        if (b64) {
+          return { buffer: Buffer.from(b64, 'base64'), modelUsed: model };
+        }
+        errors.push(`${model}(generateContent): 빈 이미지 응답`);
+      } else {
+        const msg = data?.error?.message || res.statusText || 'Unknown error';
+        errors.push(`${model}(${res.status}): ${msg}`);
+      }
+    } catch (e) {
+      errors.push(`${model}: ${e && e.message ? e.message : String(e)}`);
+    }
+  }
+
+  throw new Error(`Gemini 이미지 생성 실패 — 모든 Nano Banana 모델 호출 실패: ${errors.join(' | ')}`);
+}
+
+async function generateImageWithGemini(apiKey, prompt) {
+  return callGeminiNanoBanana({ apiKey, prompt });
 }
 
 ipcMain.handle('api:generateImage', async (_event, { prompt, label, preferredProvider }) => {
   const settings = loadApiSettings();
   const safeLabel = String(label || 'concept')
     .replace(/[\\/:*?"<>|\s]+/g, '_')
-    .slice(0, 40);
+    .slice(0, 48);
   const imgDir = getImagesDir();
   const outPath = path.join(imgDir, `${Date.now()}_${safeLabel}.png`);
 
   try {
-    let buf = null;
-    if (preferredProvider === 'gemini' && settings.geminiApiKey) {
+    let result = null;
+    if (preferredProvider === 'openai' && settings.openaiApiKey) {
       try {
-        buf = await generateImageWithGemini(settings.geminiApiKey, prompt);
-      } catch (e) {
-        if (settings.openaiApiKey) {
-          buf = await generateImageWithOpenAi(settings.openaiApiKey, prompt);
-        } else {
-          throw e;
-        }
-      }
-    } else if (settings.openaiApiKey) {
-      try {
-        buf = await generateImageWithOpenAi(settings.openaiApiKey, prompt);
+        const buf = await generateImageWithOpenAi(settings.openaiApiKey, prompt);
+        result = { buffer: buf, modelUsed: 'gpt-image-1' };
       } catch (e) {
         if (settings.geminiApiKey) {
-          buf = await generateImageWithGemini(settings.geminiApiKey, prompt);
+          result = await generateImageWithGemini(settings.geminiApiKey, prompt);
         } else {
           throw e;
         }
       }
     } else if (settings.geminiApiKey) {
-      buf = await generateImageWithGemini(settings.geminiApiKey, prompt);
+      // Default to Gemini Nano Banana as requested
+      result = await generateImageWithGemini(settings.geminiApiKey, prompt);
+    } else if (settings.openaiApiKey) {
+      const buf = await generateImageWithOpenAi(settings.openaiApiKey, prompt);
+      result = { buffer: buf, modelUsed: 'gpt-image-1' };
     } else {
-      throw new Error('이미지 생성을 위해 OpenAI 또는 Gemini API 키가 필요합니다.');
+      throw new Error('이미지 생성을 위해 Gemini API 키가 필요합니다. 상단 [API 설정]에서 입력해 주세요.');
     }
 
-    fs.writeFileSync(outPath, buf);
-    return { ok: true, image: imageToEntry(outPath) };
+    fs.writeFileSync(outPath, result.buffer);
+    return { ok: true, image: imageToEntry(outPath), modelUsed: result.modelUsed };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+});
+
+ipcMain.handle('api:editImage', async (_event, { sourcePath, editPrompt, label }) => {
+  const settings = loadApiSettings();
+  if (!settings.geminiApiKey) {
+    return {
+      ok: false,
+      error: '이미지 수정(Nano Banana)을 위해 Gemini API 키가 필요합니다. 상단 [API 설정]에서 입력해 주세요.',
+    };
+  }
+  if (!sourcePath || !fs.existsSync(sourcePath)) {
+    return { ok: false, error: '원본 이미지 파일을 찾을 수 없습니다.' };
+  }
+  const instruction = String(editPrompt || '').trim();
+  if (!instruction) {
+    return { ok: false, error: '수정 요청 프롬프트를 입력해 주세요.' };
+  }
+
+  try {
+    const ext = path.extname(sourcePath).toLowerCase();
+    const mimeMap = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+    };
+    const inputMimeType = mimeMap[ext] || 'image/png';
+    const inputImageBase64 = fs.readFileSync(sourcePath).toString('base64');
+
+    const fullPrompt = `${instruction}\nMaintain photorealistic museum/exhibition architectural rendering quality, consistent lighting and perspective, 16:9 widescreen, no watermarks, no gibberish text.`;
+    const result = await callGeminiNanoBanana({
+      apiKey: settings.geminiApiKey,
+      prompt: fullPrompt,
+      inputImageBase64,
+      inputMimeType,
+    });
+
+    const baseLabel = String(label || path.basename(sourcePath, ext))
+      .replace(/^\d+_/, '')
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .slice(0, 40);
+    const outPath = path.join(getImagesDir(), `${Date.now()}_${baseLabel}_수정.png`);
+    fs.writeFileSync(outPath, result.buffer);
+    return { ok: true, image: imageToEntry(outPath), modelUsed: result.modelUsed };
   } catch (err) {
     return {
       ok: false,

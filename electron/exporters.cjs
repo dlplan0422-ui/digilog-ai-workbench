@@ -13,17 +13,26 @@ function escapeHtml(str) {
 
 function cleanInlineMd(str) {
   return String(str || '')
+    .replace(/<br\s*\/?>/gi, ' · ')
+    .replace(/^\s*>\s+/, '')
     .replace(/\*\*(.*?)\*\*/g, '$1')
     .replace(/__(.*?)__/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+)\*([^*]|$)/g, '$1$2$3')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^\s*[-*]\s+/, '• ')
+    .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
 function formatInlineHtml(str) {
-  return escapeHtml(str)
+  const normalized = String(str || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/^\s*>\s+/, '');
+  return escapeHtml(normalized)
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+    .replace(/(^|[^*])\*([^*\n]+)\*([^*]|$)/g, '$1<em>$2</em>$3')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\n/g, '<br>');
 }
 
 function isSeparatorRow(line) {

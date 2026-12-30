@@ -24,6 +24,7 @@ export interface ApiRunResponse {
 export interface GeneratedImageResponse {
   ok: boolean;
   image?: PickedImageResult;
+  modelUsed?: string;
   error?: string;
 }
 
@@ -83,6 +84,11 @@ export interface DigilogDesktopAPI {
     prompt: string;
     label: string;
     preferredProvider?: 'openai' | 'gemini';
+  }) => Promise<GeneratedImageResponse>;
+  editImage: (payload: {
+    sourcePath: string;
+    editPrompt: string;
+    label?: string;
   }) => Promise<GeneratedImageResponse>;
   listTemplates: () => Promise<SampleTemplate[]>;
   pickTemplate: () => Promise<SampleTemplate | null>;
