@@ -1,0 +1,70 @@
+{
+  "name": "digilog-ai-desktop",
+  "version": "2.1.0",
+  "description": "디지로그플랜 3-AI 공공입찰 전시제안서 스튜디오 (자동 업데이트 지원)",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build:renderer": "vite build",
+    "typecheck": "tsc --noEmit",
+    "dist:win": "npm run build:renderer && electron-builder --win --publish never",
+    "release:win": "npm run build:renderer && electron-builder --win --publish always",
+    "package:win": "npx @electron/packager . DigilogAIWorkbench --platform=win32 --arch=x64 --out=release --overwrite --ignore=\"^/(src|release|tsconfig\\.json|vite\\.config\\.ts|\\.git)\""
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "electron-updater": "^6.3.9",
+    "lucide-react": "^0.511.0",
+    "mammoth": "^1.9.0",
+    "pdf-parse": "^1.1.1",
+    "pptxgenjs": "^4.0.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.4.4",
+    "@tailwindcss/vite": "^4.1.8",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.2",
+    "electron": "^32.3.3",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  },
+  "build": {
+    "appId": "com.digilogplan.aiworkbench",
+    "productName": "DigilogAIWorkbench",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "DigilogAIWorkbench-Setup-v${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "디지로그플랜 3-AI 스튜디오"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "dlplan0422-ui",
+        "repo": "digilog-ai-workbench"
+      }
+    ]
+  }
+}
