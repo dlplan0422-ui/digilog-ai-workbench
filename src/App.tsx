@@ -212,7 +212,7 @@ export default function App() {
   const [editingImage, setEditingImage] = useState(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState('2.3.0');
+  const [appVersion, setAppVersion] = useState('2.4.0');
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
 
   // Revision chat state

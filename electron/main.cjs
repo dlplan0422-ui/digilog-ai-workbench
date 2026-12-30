@@ -917,7 +917,13 @@ const GEMINI_IMAGE_GENERATECONTENT_MODELS = [
   'gemini-2.5-flash-image',
 ];
 
-async function callGeminiNanoBanana({ apiKey, prompt, inputImageBase64, inputMimeType }) {
+async function callGeminiNanoBanana({
+  apiKey,
+  prompt,
+  inputImageBase64,
+  inputMimeType,
+  transparentBackground = false,
+}) {
   const key = (apiKey || '').trim();
   if (!key) {
     throw new Error('Gemini API 키가 입력되지 않았습니다. 상단 [API 설정]에서 입력해 주세요.');
@@ -936,6 +942,15 @@ async function callGeminiNanoBanana({ apiKey, prompt, inputImageBase64, inputMim
       });
     }
 
+    const responseFormat = {
+      type: 'image',
+      mime_type: 'image/png',
+      aspect_ratio: '16:9',
+    };
+    if (transparentBackground && model === 'gemini-nano-banana-3') {
+      responseFormat.background = 'transparent';
+    }
+
     try {
       const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
         method: 'POST',
@@ -947,11 +962,7 @@ async function callGeminiNanoBanana({ apiKey, prompt, inputImageBase64, inputMim
         body: JSON.stringify({
           model,
           input,
-          response_format: {
-            type: 'image',
-            mime_type: 'image/png',
-            aspect_ratio: '16:9',
-          },
+          response_format: responseFormat,
         }),
       });
       const data = await res.json().catch(() => ({}));

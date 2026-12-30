@@ -1,6 +1,6 @@
 {
   "name": "digilog-ai-desktop",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "디지로그플랜 3-AI 공공입찰 전시제안서 스튜디오 (자동 업데이트 지원)",
   "main": "electron/main.cjs",
   "scripts": {

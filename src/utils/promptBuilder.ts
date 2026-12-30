@@ -1,4 +1,10 @@
 import { HALL_PRESETS } from '../data/hallPresets';
+import {
+  COMMON_STAGE1_RULES,
+  COMMON_STAGE2_RULES,
+  COMMON_STAGE3_RULES,
+  COMMON_STAGE4_RULES,
+} from '../data/commonSkill';
 import type { HallPreset, ProposalProject } from '../types';
 
 function resolvePreset(project: ProposalProject, preset?: HallPreset): HallPreset {
@@ -33,6 +39,8 @@ ${tocText}
 
 ## 3. 이 유형의 필수 설계 규칙
 ${rulesText}
+
+${COMMON_STAGE1_RULES}
 ${rawSkillBlock}${templateBlock}
 ## 4. RFP · 과업지시서 핵심 내용
 ${project.rfpSummary || '(여기에 RFP 핵심 내용을 입력해 주세요)'}
@@ -62,6 +70,8 @@ export function buildStep2Prompt(
 ## 1단계 분석 및 연출총괄표
 ${project.step1Analysis || '(1단계 결과를 먼저 붙여넣어 주세요)'}
 
+${COMMON_STAGE2_RULES}
+
 ## 요청 산출물
 1. **수주 핵심 전략(Win Theme) 3축** — 각 축을 [감성/가치 키워드 + 공간/콘텐츠 구현 솔루션 + 평가위원 설득 논리]로 정리
 2. **시그니처 킬러 아이템 2~3종 제안** — 최신 전시 트렌드(아날로그 트리거 + 디지털 인터랙션, AR/AI/촉각 BF 등) 반영
@@ -74,6 +84,8 @@ ${project.step1Analysis || '(1단계 결과를 먼저 붙여넣어 주세요)'}
 ## 사업 정보 & 중점 심사 관점
 - 사업명: ${project.title || '(미입력)'} (${preset.label})
 - 유형별 핵심 심사 포인트: ${preset.chatgptCritiqueFocus}
+
+${COMMON_STAGE2_RULES}
 
 ## 검토 대상 (1단계 기준서 및 현재 전략)
 ${project.step1Analysis || '(1단계 결과 없음)'}
@@ -102,6 +114,8 @@ export function buildStep3Prompt(project: ProposalProject, customPreset?: HallPr
 - 사업명: ${project.title || '(미입력)'} | 발주처: ${project.clientOrg || '(미입력)'}
 - 전시관 유형: ${preset.label} (${preset.formatSpec})
 - 문체·서사 지침: ${preset.claudeToneGuide}
+
+${COMMON_STAGE3_RULES}
 ${rawSkillNote}${templateNote}
 ## 1단계 기준서 (번호·아이템명 100% 유지)
 ${project.step1Analysis || '(1단계 결과를 먼저 붙여넣어 주세요)'}
@@ -133,6 +147,8 @@ export function buildStep4Prompt(project: ProposalProject, customPreset?: HallPr
 ## 사업 정보 & 도해 표준
 - 사업명: ${project.title || '(미입력)'} (${preset.label} · ${project.pageLimit || preset.formatSpec})
 - 개념도 설계 표준: ${preset.diagramGuide}
+
+${COMMON_STAGE4_RULES}
 ${templateNote}
 ## 1단계 기준서 (연출총괄표)
 ${project.step1Analysis || '(없음)'}
