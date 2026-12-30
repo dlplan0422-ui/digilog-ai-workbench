@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('digilogDesktop', {
   getApiSettings: () => ipcRenderer.invoke('api:getSettings'),
   saveApiSettings: (settings) => ipcRenderer.invoke('api:saveSettings', settings),
   runAiApi: (payload) => ipcRenderer.invoke('api:run', payload),
+  handoffToDesktopAi: (payload) => ipcRenderer.invoke('desktopAi:handoff', payload),
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   installUpdateNow: () => ipcRenderer.invoke('updater:installNow'),

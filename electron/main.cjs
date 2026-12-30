@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, session, shell, utilityProcess } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell, utilityProcess, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { generatePptxFile, generatePdfFile } = require('./exporters.cjs');
@@ -475,6 +475,26 @@ app.on('window-all-closed', () => {
 ipcMain.handle('api:getSettings', async () => loadApiSettings());
 ipcMain.handle('api:saveSettings', async (_event, next) => saveApiSettings(next));
 
+function isQuotaExhaustedError(rawMsg) {
+  const m = String(rawMsg || '').toLowerCase();
+  return (
+    /\b402\b/.test(m) ||
+    /\b429\b/.test(m) ||
+    m.includes('insufficient_quota') ||
+    m.includes('exceeded your current quota') ||
+    m.includes('credit balance is too low') ||
+    m.includes('billing_hard_limit') ||
+    m.includes('billing') ||
+    m.includes('resource_exhausted') ||
+    m.includes('quota') ||
+    m.includes('usage limit') ||
+    m.includes('rate_limit_error') ||
+    m.includes('free_tier') ||
+    m.includes('out of credits') ||
+    m.includes('payment required')
+  );
+}
+
 ipcMain.handle('api:run', async (_event, { provider, prompt, overrideSettings }) => {
   const settings = { ...loadApiSettings(), ...(overrideSettings || {}) };
   try {
@@ -494,8 +514,50 @@ ipcMain.handle('api:run', async (_event, { provider, prompt, overrideSettings })
     }
     return { ok: true, text };
   } catch (err) {
+    const errorMsg = err && err.message ? err.message : String(err);
     return {
       ok: false,
+      error: errorMsg,
+      quotaExhausted: isQuotaExhaustedError(errorMsg),
+    };
+  }
+});
+
+ipcMain.handle('desktopAi:handoff', async (_event, { provider, prompt }) => {
+  const safePrompt = String(prompt || '');
+  try {
+    if (safePrompt) {
+      clipboard.writeText(safePrompt);
+    }
+  } catch {
+    // continue even if clipboard write fails
+  }
+
+  const targets = {
+    claude: { protocol: 'claude://', web: 'https://claude.ai/new' },
+    chatgpt: { protocol: 'chatgpt://', web: 'https://chatgpt.com/' },
+    gemini: { protocol: '', web: 'https://gemini.google.com/app' },
+  };
+  const cfg = targets[provider] || targets.gemini;
+
+  if (cfg.protocol) {
+    try {
+      await shell.openExternal(cfg.protocol);
+      return { ok: true, launched: 'desktop', copied: Boolean(safePrompt), targetUrl: cfg.protocol };
+    } catch {
+      // Desktop protocol not registered — fall back to official web app URL
+    }
+  }
+
+  try {
+    await shell.openExternal(cfg.web);
+    return { ok: true, launched: 'web', copied: Boolean(safePrompt), targetUrl: cfg.web };
+  } catch (err) {
+    return {
+      ok: false,
+      launched: 'web',
+      copied: Boolean(safePrompt),
+      targetUrl: cfg.web,
       error: err && err.message ? err.message : String(err),
     };
   }
@@ -989,9 +1051,11 @@ ipcMain.handle('api:generateImage', async (_event, { prompt, label, preferredPro
     fs.writeFileSync(outPath, result.buffer);
     return { ok: true, image: imageToEntry(outPath), modelUsed: result.modelUsed };
   } catch (err) {
+    const errorMsg = err && err.message ? err.message : String(err);
     return {
       ok: false,
-      error: err && err.message ? err.message : String(err),
+      error: errorMsg,
+      quotaExhausted: isQuotaExhaustedError(errorMsg),
     };
   }
 });
@@ -1039,9 +1103,11 @@ ipcMain.handle('api:editImage', async (_event, { sourcePath, editPrompt, label }
     fs.writeFileSync(outPath, result.buffer);
     return { ok: true, image: imageToEntry(outPath), modelUsed: result.modelUsed };
   } catch (err) {
+    const errorMsg = err && err.message ? err.message : String(err);
     return {
       ok: false,
-      error: err && err.message ? err.message : String(err),
+      error: errorMsg,
+      quotaExhausted: isQuotaExhaustedError(errorMsg),
     };
   }
 });

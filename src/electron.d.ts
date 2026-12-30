@@ -19,6 +19,7 @@ export interface ApiRunResponse {
   ok: boolean;
   text?: string;
   error?: string;
+  quotaExhausted?: boolean;
 }
 
 export interface GeneratedImageResponse {
@@ -26,6 +27,7 @@ export interface GeneratedImageResponse {
   image?: PickedImageResult;
   modelUsed?: string;
   error?: string;
+  quotaExhausted?: boolean;
 }
 
 export interface ExportPayload {
@@ -106,6 +108,10 @@ export interface DigilogDesktopAPI {
     prompt: string;
     overrideSettings?: Partial<ApiSettings>;
   }) => Promise<ApiRunResponse>;
+  handoffToDesktopAi: (payload: {
+    provider: 'gemini' | 'chatgpt' | 'claude';
+    prompt: string;
+  }) => Promise<{ ok: boolean; launched: 'desktop' | 'web'; copied: boolean; targetUrl: string; error?: string }>;
   getAppVersion: () => Promise<string>;
   checkForUpdates: () => Promise<{ ok: boolean; message?: string }>;
   installUpdateNow: () => Promise<{ ok: boolean }>;

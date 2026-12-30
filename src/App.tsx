@@ -212,7 +212,7 @@ export default function App() {
   const [editingImage, setEditingImage] = useState(false);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState('2.2.0');
+  const [appVersion, setAppVersion] = useState('2.3.0');
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
 
   // Revision chat state
@@ -223,6 +223,15 @@ export default function App() {
   const [runningStep, setRunningStep] = useState<number | null>(null);
   const [runningPipeline, setRunningPipeline] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [handoffModal, setHandoffModal] = useState<{
+    open: boolean;
+    provider: AiTabId;
+    stageNum: number;
+    label: string;
+    prompt: string;
+    reason: string;
+    pasteText: string;
+  } | null>(null);
   const [testingProvider, setTestingProvider] = useState<AiTabId | null>(null);
   const [testResults, setTestResults] = useState<
     Partial<Record<AiTabId, { ok: boolean; msg: string }>>
@@ -387,10 +396,72 @@ export default function App() {
     }
   };
 
+  const triggerDesktopHandoff = async (
+    provider: AiTabId,
+    stageNum: number,
+    prompt: string,
+    reason: string,
+    label?: string
+  ) => {
+    setHandoffModal({
+      open: true,
+      provider,
+      stageNum,
+      label: label || (stageNum >= 1 && stageNum <= 4 ? `STEP ${stageNum} ${STAGES[stageNum - 1].title}` : '이미지 시안 생성'),
+      prompt,
+      reason,
+      pasteText: '',
+    });
+    if (window.digilogDesktop) {
+      const res = await window.digilogDesktop.handoffToDesktopAi({ provider, prompt });
+      const aiName = provider === 'claude' ? 'Claude' : provider === 'chatgpt' ? 'ChatGPT' : 'Gemini';
+      if (res.ok) {
+        showToast(
+          `API 충전금 소진 감지 → 프롬프트를 복사하고 ${aiName} ${res.launched === 'desktop' ? '데스크탑 앱' : '앱 화면'}을 열었습니다.`
+        );
+      }
+    }
+  };
+
+  const applyHandoffPaste = () => {
+    if (!handoffModal) return;
+    const pasted = handoffModal.pasteText.trim();
+    if (!pasted) {
+      showToast('데스크탑 AI 앱에서 받은 응답을 붙여넣어 주세요.');
+      return;
+    }
+    const stageNum = handoffModal.stageNum;
+    if (stageNum >= 1 && stageNum <= 4) {
+      const now = new Date().toISOString();
+      setProject((prev) => {
+        const next: ProposalProject = { ...prev, updatedAt: now };
+        if (stageNum === 1) next.step1Analysis = pasted;
+        else if (stageNum === 2) {
+          next.step2Strategy =
+            step2Mode === 'critique' && next.step2Strategy.trim()
+              ? `${next.step2Strategy}\n\n---\n### [ChatGPT 모의심사 피드백]\n${pasted}`
+              : pasted;
+        } else if (stageNum === 3) next.step3Narrative = pasted;
+        else if (stageNum === 4) next.step4Final = pasted;
+        return next;
+      });
+      setDirty(true);
+      showToast(`STEP ${stageNum} 결과를 반영했습니다!`);
+    }
+    setHandoffModal(null);
+  };
+
   const runSingleStageApi = async (
     stageNum: number,
     baseProject: ProposalProject
-  ): Promise<{ ok: boolean; updated: ProposalProject; error?: string }> => {
+  ): Promise<{
+    ok: boolean;
+    updated: ProposalProject;
+    error?: string;
+    quotaExhausted?: boolean;
+    prompt?: string;
+    provider?: AiTabId;
+  }> => {
     if (!window.digilogDesktop) {
       return { ok: false, updated: baseProject, error: '데스크톱 환경에서만 실행 가능합니다.' };
     }
@@ -415,6 +486,9 @@ export default function App() {
           ok: false,
           updated: baseProject,
           error: res.error || 'AI 응답 생성에 실패했습니다.',
+          quotaExhausted: Boolean(res.quotaExhausted),
+          prompt,
+          provider: stageMeta.aiTab,
         };
       }
 
@@ -447,7 +521,14 @@ export default function App() {
     const res = await runSingleStageApi(project.activeStage, project);
     if (!res.ok) {
       setApiError(res.error || '실행 오류');
-      if ((res.error || '').includes('API 키가 입력되지 않았습니다')) {
+      if (res.quotaExhausted && res.prompt && res.provider) {
+        await triggerDesktopHandoff(
+          res.provider,
+          project.activeStage,
+          res.prompt,
+          res.error || 'API 충전금(할당량)이 모두 소진되었습니다.'
+        );
+      } else if ((res.error || '').includes('API 키가 입력되지 않았습니다')) {
         setShowApiModal(true);
       }
     } else {
@@ -479,6 +560,14 @@ export default function App() {
         const res = await runSingleStageApi(step, current);
         if (!res.ok) {
           setApiError(`STEP ${step} 중단: ${res.error}`);
+          if (res.quotaExhausted && res.prompt && res.provider) {
+            await triggerDesktopHandoff(
+              res.provider,
+              step,
+              res.prompt,
+              `STEP ${step} 실행 중 API 충전금 소진: ${res.error}`
+            );
+          }
           return;
         }
         current = res.updated;
@@ -766,6 +855,16 @@ ${context}`,
           errors.push(errMsg);
           setImageGenError(errMsg);
           setApiError(`이미지 생성 실패 (${errMsg})`);
+          if (res.quotaExhausted) {
+            await triggerDesktopHandoff(
+              'gemini',
+              5,
+              job.prompt,
+              `Gemini 이미지 API 충전금/할당량 소진 (${job.label}): ${res.error}`,
+              `이미지 시안 (${job.label.replace(/_/g, ' ')})`
+            );
+            break;
+          }
         }
       }
 
@@ -837,6 +936,15 @@ ${context}`,
         const errMsg = res.error || '이미지 수정에 실패했습니다.';
         setImageGenError(errMsg);
         setApiError(`이미지 수정 실패: ${errMsg}`);
+        if (res.quotaExhausted) {
+          await triggerDesktopHandoff(
+            'gemini',
+            5,
+            prompt,
+            `Gemini 이미지 수정 API 충전금/할당량 소진: ${errMsg}`,
+            `이미지 수정 (${targetImg.name})`
+          );
+        }
       }
     } finally {
       setImageGenProgress('');
@@ -2068,6 +2176,126 @@ ${context}`,
           </section>
         )}
       </div>
+
+      {/* Desktop AI App Handoff Modal (shown when API credit/quota is exhausted) */}
+      {handoffModal && handoffModal.open && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border border-amber-500/50 bg-[#0d1322] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-500/40 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 mb-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  API 충전금 소진 감지 → 데스크탑 AI 앱 자동 연동
+                </div>
+                <h2 className="text-sm font-bold text-white">
+                  {handoffModal.provider === 'claude'
+                    ? 'Claude'
+                    : handoffModal.provider === 'chatgpt'
+                    ? 'ChatGPT'
+                    : 'Gemini'}{' '}
+                  데스크탑 앱으로 작업 이어하기 ({handoffModal.label})
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-1 break-all">
+                  {handoffModal.reason}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHandoffModal(null)}
+                className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                닫기
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-700 bg-slate-950/70 p-3 space-y-2">
+              <div className="text-[11px] text-slate-300">
+                1. 현재 단계의 프롬프트가 <strong>클립보드에 자동 복사</strong>되었습니다. 열린 데스크탑 AI 앱에 <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-200 font-mono text-[10px]">Ctrl+V</kbd> 로 붙여넣어 실행하세요.
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!window.digilogDesktop) return;
+                    const res = await window.digilogDesktop.handoffToDesktopAi({
+                      provider: handoffModal.provider,
+                      prompt: handoffModal.prompt,
+                    });
+                    showToast(
+                      res.launched === 'desktop'
+                        ? '프롬프트를 다시 복사하고 데스크탑 AI 앱을 열었습니다.'
+                        : '프롬프트를 복사하고 공식 AI 앱 화면을 열었습니다.'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  프롬프트 복사 + 데스크탑 AI 앱 다시 열기
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(handoffModal.prompt);
+                    } catch {
+                      // ignore
+                    }
+                    setActiveAiTab(handoffModal.provider);
+                    setMountedAiTabs((prev) => ({ ...prev, [handoffModal.provider]: true }));
+                    setShowAiPane(true);
+                    showToast('프롬프트를 복사하고 스튜디오 우측 AI 창을 열었습니다.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/15 hover:bg-cyan-500/25 px-3 py-2 text-xs font-bold text-cyan-200 cursor-pointer"
+                >
+                  <PanelRightOpen className="w-3.5 h-3.5" />
+                  스튜디오 우측 AI 창에서 열기
+                </button>
+              </div>
+            </div>
+
+            {handoffModal.stageNum >= 1 && handoffModal.stageNum <= 4 ? (
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold text-slate-200 block">
+                  2. 데스크탑 AI 앱에서 생성된 답변을 아래에 붙여넣으면 STEP {handoffModal.stageNum} 결과로 바로 반영됩니다.
+                </label>
+                <textarea
+                  value={handoffModal.pasteText}
+                  onChange={(e) =>
+                    setHandoffModal((prev) =>
+                      prev ? { ...prev, pasteText: e.target.value } : null
+                    )
+                  }
+                  rows={8}
+                  placeholder="데스크탑 AI 앱에서 복사한 결과를 여기에 붙여넣으세요 (Ctrl+V)..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setHandoffModal(null)}
+                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    나중에 반영
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyHandoffPaste}
+                    className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-4 py-1.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+                  >
+                    STEP {handoffModal.stageNum}에 결과 반영
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-100 space-y-2">
+                <p>
+                  2. Gemini 데스크탑/웹 앱에서 이미지를 생성한 뒤 파일로 저장하고, 스튜디오 이미지 뷰어 상단의 <strong>[이미지 추가]</strong> 버튼으로 불러오시면 최종 PPTX/PDF에 자동 포함됩니다.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* In-Studio Image Viewer Modal */}
       {showImagesModal && (
